@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: drugtrace
+      POSTGRES_USER: drugtrace
+      POSTGRES_PASSWORD: drugtrace
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drugtrace -d drugtrace"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DRUGTRACE_MIGRATION_DATABASE_URL: postgresql+psycopg://drugtrace:drugtrace@postgres:5432/drugtrace
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: .
+    command: ["uvicorn", "drugtrace.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: &app-environment
+      DRUGTRACE_DATABASE_URL: postgresql+asyncpg://drugtrace:drugtrace@postgres:5432/drugtrace
+      DRUGTRACE_GATEWAY_URL: http://tool-gateway:8001
+      DRUGTRACE_GATEWAY_TOKEN: ${DRUGTRACE_GATEWAY_TOKEN:-change-me}
+    ports: ["${DRUGTRACE_API_PORT:-8000}:8000"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  tool-gateway:
+    build: .
+    command: ["uvicorn", "drugtrace.gateway:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment: *app-environment
+    ports: ["${DRUGTRACE_GATEWAY_PORT:-8001}:8001"]
+
+  worker:
+    build: .
+    command: ["python", "-m", "drugtrace.worker"]
+    environment:
+      <<: *app-environment
+      DRUGTRACE_WORKER_ID: compose-worker
+      DRUGTRACE_LEASE_SECONDS: ${DRUGTRACE_LEASE_SECONDS:-60}
+      DRUGTRACE_HEARTBEAT_SECONDS: ${DRUGTRACE_HEARTBEAT_SECONDS:-15}
+      DRUGTRACE_STAGE_DELAY_SECONDS: ${DRUGTRACE_STAGE_DELAY_SECONDS:-0}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      tool-gateway:
+        condition: service_started
+
+  ui:
+    build: .
+    command: ["streamlit", "run", "src/drugtrace/ui.py", "--server.address=0.0.0.0"]
+    environment:
+      DRUGTRACE_API_URL: http://api:8000
+    ports: ["${DRUGTRACE_UI_PORT:-8501}:8501"]
+    depends_on: [api]
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.63.0
+    ports: ["${DRUGTRACE_JAEGER_PORT:-16686}:16686", "${DRUGTRACE_OTLP_PORT:-4317}:4317"]
+
+volumes:
+  postgres-data:
