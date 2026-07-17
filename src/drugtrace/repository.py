@@ -276,15 +276,16 @@ class WorkflowRepository:
                             "claims": [],
                             "evidence": [],
                             "notice": (
-                                "Day 3 retrieval completed; structured report composition "
-                                "is scheduled for Day 4."
+                                "Pipeline completed without a synthesis artifact; no factual "
+                                "claims were generated."
                             ),
                         },
                         markdown=(
                             f"# DrugTrace report: {run.query}\n\n"
-                            "Day 3 retrieval completed. No biomedical conclusions were generated; "
-                            "report composition is scheduled for Day 4.\n"
+                            "No synthesis artifact was available, so no factual claims were "
+                            "generated.\n"
                         ),
+                        html="",
                     )
                 )
         else:

@@ -6,7 +6,7 @@ human review history.
 
 > Research intelligence only. This project does not provide clinical diagnosis or treatment advice.
 
-## Days 1–3 vertical slice
+## Days 1–4 vertical slice
 
 - FastAPI control plane with run creation, status, report, evidence, approval, and cancellation routes.
 - Restricted Tool Gateway with internal token authentication and eight stable public tool IDs.
@@ -24,6 +24,11 @@ human review history.
 - Dependency-aware retrieval with global concurrency 4 and per-source concurrency 2.
 - Per-run 20-call budget and a single reserved supplemental-search loop.
 - Persisted planner stdout, stderr, exit status, latency, model/profile, and token usage.
+- Literature normalization into documents, 800-token chunks with 120-token overlap, and 384-dimension
+  embeddings using `all-MiniLM-L6-v2` with a deterministic offline fallback.
+- pgvector HNSW retrieval plus PostgreSQL full-text search, fused with Reciprocal Rank Fusion.
+- Deterministic Claim–Evidence binding, explainable confidence scores, source-gap/conflict screening,
+  and versioned JSON, Markdown, and HTML reports.
 - Streamlit status UI, Docker Compose, lint/type/test tooling, and GitHub Actions CI.
 
 ## Quick start
@@ -42,7 +47,7 @@ invoke the Linux Hermes installation. From WSL, after Compose is healthy:
 ```bash
 cd /mnt/d/mzs/DrugTrace
 bash scripts/setup_hermes_wsl.sh
-uv sync --all-groups
+uv sync --all-groups --extra rag
 DRUGTRACE_DATABASE_URL=postgresql+asyncpg://drugtrace:drugtrace@localhost:5432/drugtrace \
 DRUGTRACE_GATEWAY_URL=http://localhost:8001 \
 DRUGTRACE_HERMES_USE_WSL=false \
@@ -87,7 +92,7 @@ curl -X POST http://localhost:8000/v1/runs \
 ## Local development
 
 ```bash
-uv sync --all-groups
+uv sync --all-groups --extra rag
 uv run ruff check .
 uv run ruff format --check .
 uv run pyright
@@ -136,6 +141,24 @@ restart, failed sources are recorded without aborting successful independent sou
 failed dependencies are marked accordingly. Europe PMC and ChEMBL are included alongside the three
 Day 2 core sources.
 
+## RAG and structured reports
+
+At `NORMALIZING`, PubMed and Europe PMC evidence becomes an immutable document linked to its
+`EvidenceItem`. At `INDEXING`, documents are split into approximately 800-token chunks with
+120-token overlap and embedded into 384 dimensions. The optional `rag` dependency installs
+`sentence-transformers/all-MiniLM-L6-v2`; `DRUGTRACE_EMBEDDING_BACKEND=auto` falls back to a
+deterministic hashing embedder when that local model is unavailable, keeping Replay/CI runs offline.
+
+At retrieval time, pgvector cosine Top 20 and PostgreSQL full-text Top 20 rankings are merged by RRF
+and limited to ten contexts. SQLite tests execute the equivalent ranking in memory. At
+`SYNTHESIZING`, the deterministic composer creates factual Claims only from persisted evidence,
+stores every Claim–Evidence link, computes an explainable confidence heuristic, and records source
+gaps and initial clinical-status conflicts.
+
+The report API returns JSON, Markdown, and standalone HTML. Every claim contains an internal
+`EvidenceItem` link and a separate external source link; the Streamlit UI exposes all three formats
+as downloads.
+
 ## Crash recovery demonstration
 
 1. Start Compose and create a run.
@@ -151,7 +174,6 @@ The integration suite also verifies expired-lease reclamation deterministically.
 
 ## Repository status
 
-Day 3 implements Hermes planning and recoverable parallel retrieval. The completion artifact records
-the resolved entity and plan but intentionally contains no biomedical claims yet. RAG and structured
-report composition begin on Day 4; reviewer/validator logic and the approval UI remain scheduled for
-Days 5–7 in [PLAN.md](PLAN.md).
+Day 4 implements hybrid literature retrieval and evidence-bound structured reporting. Hermes
+Reviewer, deterministic validation gates, and the approval UI remain scheduled for Days 5–7 in
+[PLAN.md](PLAN.md).

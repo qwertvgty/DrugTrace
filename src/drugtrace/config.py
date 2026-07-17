@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,6 +40,22 @@ class Settings(BaseSettings):
     max_tool_calls_per_run: int = Field(default=20, ge=1, le=100)
     max_planner_repairs: int = Field(default=1, ge=0, le=1)
     max_supplemental_searches: int = Field(default=1, ge=0, le=1)
+    embedding_backend: Literal["auto", "sentence_transformers", "hashing"] = "auto"
+    embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dimension: int = Field(default=384, ge=1, le=4096)
+    rag_chunk_tokens: int = Field(default=800, ge=50, le=4000)
+    rag_chunk_overlap_tokens: int = Field(default=120, ge=0, le=1000)
+    rag_candidate_limit: int = Field(default=20, ge=1, le=100)
+    rag_final_limit: int = Field(default=10, ge=1, le=50)
+    rag_rrf_k: int = Field(default=60, ge=1, le=1000)
+
+    @model_validator(mode="after")
+    def validate_rag_limits(self) -> Settings:
+        if self.rag_chunk_overlap_tokens >= self.rag_chunk_tokens:
+            raise ValueError("RAG chunk overlap must be smaller than the chunk size")
+        if self.rag_final_limit > self.rag_candidate_limit:
+            raise ValueError("RAG final limit cannot exceed the candidate limit")
+        return self
 
 
 @lru_cache

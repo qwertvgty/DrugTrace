@@ -49,6 +49,7 @@ class ReportRead(BaseModel):
     run_id: str
     report_json: dict[str, Any]
     markdown: str
+    html: str
     created_at: datetime
 
 

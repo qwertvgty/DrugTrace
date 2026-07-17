@@ -10,6 +10,8 @@ from drugtrace.db import Database
 from drugtrace.hermes import HermesRunner
 from drugtrace.models import Run, RunStatus, Task, TaskStatus
 from drugtrace.planner import HermesPlanner, Planner
+from drugtrace.rag import RagPipeline
+from drugtrace.reporting import ReportComposer
 from drugtrace.repository import WorkflowRepository
 from drugtrace.state_machine import next_fake_status
 from drugtrace.tool_gateway import HttpToolGateway, ToolGateway
@@ -35,6 +37,8 @@ class Worker:
         settings: Settings,
         gateway: ToolGateway | None = None,
         planner: Planner | None = None,
+        rag: RagPipeline | None = None,
+        composer: ReportComposer | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -45,6 +49,8 @@ class Worker:
             settings.hermes_planner_model,
             settings.max_planner_repairs,
         )
+        self.rag = rag or RagPipeline(database, settings)
+        self.composer = composer or ReportComposer(database, self.rag)
         self._global_tools = asyncio.Semaphore(settings.max_parallel_tools)
         self._source_tools = {
             source: asyncio.Semaphore(settings.max_parallel_per_source)
@@ -86,6 +92,12 @@ class Worker:
                     await self._plan_run(repository, run)
                 elif current == RunStatus.RETRIEVING:
                     await self._execute_plan(run.id)
+                elif current == RunStatus.NORMALIZING:
+                    await self.rag.normalize(run.id)
+                elif current == RunStatus.INDEXING:
+                    await self.rag.index(run.id)
+                elif current == RunStatus.SYNTHESIZING:
+                    await self.composer.compose(run.id)
                 target = next_fake_status(current)
                 logger.info("checkpointing run=%s %s -> %s", run.id, run.status, target)
                 await repository.checkpoint(task.id, self.settings.worker_id, target)

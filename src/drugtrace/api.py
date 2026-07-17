@@ -83,6 +83,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ],
         }
 
+    @app.get("/v1/runs/{run_id}/evidence/{evidence_id}", response_model=EvidenceRead)
+    async def get_evidence_item(
+        run_id: str,
+        evidence_id: str,
+        session: Annotated[AsyncSession, Depends(session_dependency)],
+    ) -> EvidenceRead:
+        item = await session.get(EvidenceItem, evidence_id)
+        if item is None or item.run_id != run_id:
+            raise HTTPException(status_code=404, detail="evidence not found")
+        return EvidenceRead.model_validate(item)
+
     @app.post("/v1/runs/{run_id}/approval", status_code=status.HTTP_202_ACCEPTED)
     async def approve(
         run_id: str,

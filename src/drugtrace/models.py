@@ -196,6 +196,7 @@ class Report(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id", ondelete="CASCADE"), unique=True)
     report_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     markdown: Mapped[str] = mapped_column(Text)
+    html: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     run: Mapped[Run] = relationship(back_populates="report")
 

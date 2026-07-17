@@ -144,6 +144,7 @@ async def test_api_to_worker_to_empty_report(api: ApiHarness) -> None:
     report = await api.client.get(f"/v1/runs/{run_id}/report")
     assert report.status_code == 200
     assert report.json()["report_json"]["claims"] == []
+    assert report.json()["html"].startswith("<!doctype html>")
     assert gateway.max_active >= 2, gateway.tool_ids
     assert gateway.max_active <= 4
     assert "search_europe_pmc" in gateway.tool_ids

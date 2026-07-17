@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -33,6 +34,12 @@ if run_id and st.button("Refresh status"):
         if payload["status"] == "COMPLETED":
             report = httpx.get(f"{API_URL}/v1/runs/{run_id}/report", timeout=10)
             if report.is_success:
-                st.markdown(report.json()["markdown"])
+                artifact = report.json()
+                st.markdown(artifact["markdown"])
+                json_report = json.dumps(artifact["report_json"], ensure_ascii=False, indent=2)
+                first, second, third = st.columns(3)
+                first.download_button("Download JSON", json_report, f"{run_id}.json")
+                second.download_button("Download Markdown", artifact["markdown"], f"{run_id}.md")
+                third.download_button("Download HTML", artifact["html"], f"{run_id}.html")
     else:
         st.error(response.text)
