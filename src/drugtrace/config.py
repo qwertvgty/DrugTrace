@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     max_planner_repairs: int = Field(default=1, ge=0, le=1)
     max_reviewer_repairs: int = Field(default=1, ge=0, le=1)
     max_supplemental_searches: int = Field(default=1, ge=0, le=1)
+    otel_enabled: bool = False
+    otel_exporter_otlp_endpoint: str = "http://localhost:4317"
+    otel_exporter_otlp_insecure: bool = True
+    metrics_port: int = Field(default=9002, ge=1024, le=65535)
     embedding_backend: Literal["auto", "sentence_transformers", "hashing"] = "auto"
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimension: int = Field(default=384, ge=1, le=4096)

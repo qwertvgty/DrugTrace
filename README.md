@@ -6,7 +6,7 @@ human review history.
 
 > Research intelligence only. This project does not provide clinical diagnosis or treatment advice.
 
-## Days 1–5 vertical slice
+## Days 1–6 vertical slice
 
 - FastAPI control plane with run creation, status, report, evidence, approval, and cancellation routes.
 - Restricted Tool Gateway with internal token authentication and eight stable public tool IDs.
@@ -15,7 +15,8 @@ human review history.
 - Open Targets, ClinicalTrials.gov, PubMed, Europe PMC, and ChEMBL response normalizers.
 - Append-only raw snapshots, SHA-256 response hashes, normalized `EvidenceItem` rows, and tool-call
   provenance (version, timings, status, retry count, Replay metadata).
-- Per-source TTL caching, bounded retry for timeout/429/502/503/504, and exact-argument Replay fallback.
+- Per-source TTL caching, bounded retry for timeout/429/500/502/503/504, and exact-argument Replay
+  fallback.
 - PostgreSQL + pgvector schema managed by Alembic.
 - Durable state machine and task leases using `FOR UPDATE SKIP LOCKED` on PostgreSQL.
 - A worker that checkpoints every stage and reclaims expired leases after a crash.
@@ -36,6 +37,10 @@ human review history.
 - PASS, REVIEW, and FAIL routing with human ACCEPT, EDIT, REJECT, and REQUEST_MORE_EVIDENCE actions.
 - Versioned, append-only Reviewer, Validator, and human-approval audit records, also embedded in
   refreshed report artifacts.
+- Eight labeled Golden Queries, injected support/unsourced/conflict/stale cases, deterministic fault
+  injection, and a byte-repeatable offline Replay evaluation report.
+- OpenTelemetry traces exported to Jaeger and Prometheus metrics for run stages, tools, LLM tokens,
+  model, latency, and estimated cost.
 - Streamlit status UI, Docker Compose, lint/type/test tooling, and GitHub Actions CI.
 
 ## Quick start
@@ -45,8 +50,9 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Open the UI at <http://localhost:8501>, API docs at <http://localhost:8000/docs>, and the gateway
-health endpoint at <http://localhost:8001/health>.
+Open the UI at <http://localhost:8501>, API docs at <http://localhost:8000/docs>, Jaeger at
+<http://localhost:16686>, and Prometheus at <http://localhost:9090>. API and Gateway metrics are at
+<http://localhost:8000/metrics> and <http://localhost:8001/metrics>.
 
 The control plane and data services run in Compose. The Agent Worker runs in WSL2 so it can
 invoke the Linux Hermes installation. From WSL, after Compose is healthy:
@@ -58,6 +64,8 @@ uv sync --all-groups --extra rag
 DRUGTRACE_DATABASE_URL=postgresql+asyncpg://drugtrace:drugtrace@localhost:5432/drugtrace \
 DRUGTRACE_GATEWAY_URL=http://localhost:8001 \
 DRUGTRACE_HERMES_USE_WSL=false \
+DRUGTRACE_OTEL_ENABLED=true \
+DRUGTRACE_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317 \
 uv run python -m drugtrace.worker
 ```
 
@@ -184,6 +192,26 @@ the previous text, rejections disappear from refreshed reports, and every action
 time, note, and run version. Reviewer/Validator and approval history are available from the
 `/reviews` and `/approvals` endpoints.
 
+## Replay evaluation and observability
+
+The committed [Golden dataset](evaluation/golden_dataset.json) contains four disease and four target
+queries, labeled relevant evidence, and supported, unsourced, conflicting, and stale Claim cases.
+Run the evaluation without network or model access:
+
+```bash
+uv run python scripts/run_replay_evaluation.py
+```
+
+It deterministically regenerates [JSON](evaluation/results/day6-replay.json) and
+[Markdown](evaluation/results/day6-replay.md) results, including sample sizes for every metric. CI
+reruns the command and fails if the committed artifacts change. The fault suite injects 429, 500,
+503, timeout, invalid JSON, full source failure, and expired Worker leases.
+
+With `DRUGTRACE_OTEL_ENABLED=true`, API, Gateway, SQLAlchemy, Worker stages, and propagated Gateway
+calls export OTLP traces to Jaeger. Prometheus scrapes API and Gateway inside Compose and the WSL or
+Windows Worker on port `9002`. Worker metrics include stage latency and Hermes token/model/latency/
+cost completeness; unknown model pricing is explicitly recorded as zero rather than omitted.
+
 ## Crash recovery demonstration
 
 1. Start Compose and create a run.
@@ -199,6 +227,6 @@ The integration suite also verifies expired-lease reclamation deterministically.
 
 ## Repository status
 
-Day 5 completes the Reviewer → deterministic Validator → human-approval vertical slice. Day 6 adds
-Golden Query evaluation, systematic fault injection, OpenTelemetry/Jaeger, Prometheus metrics, and
-repeatable Replay evaluation as described in [PLAN.md](PLAN.md).
+Day 6 completes Golden Query evaluation, systematic fault injection, OpenTelemetry/Jaeger,
+Prometheus metrics, and repeatable offline Replay reporting. Day 7 remains the interview/demo
+packaging pass described in [PLAN.md](PLAN.md).

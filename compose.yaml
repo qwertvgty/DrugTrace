@@ -30,6 +30,8 @@ services:
       DRUGTRACE_DATABASE_URL: postgresql+asyncpg://drugtrace:drugtrace@postgres:5432/drugtrace
       DRUGTRACE_GATEWAY_URL: http://tool-gateway:8001
       DRUGTRACE_GATEWAY_TOKEN: ${DRUGTRACE_GATEWAY_TOKEN:-change-me}
+      DRUGTRACE_OTEL_ENABLED: "true"
+      DRUGTRACE_OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
     ports: ["${DRUGTRACE_API_PORT:-8000}:8000"]
     depends_on:
       migrate:
@@ -51,7 +53,17 @@ services:
 
   jaeger:
     image: jaegertracing/all-in-one:1.63.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
     ports: ["${DRUGTRACE_JAEGER_PORT:-16686}:16686", "${DRUGTRACE_OTLP_PORT:-4317}:4317"]
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["${DRUGTRACE_PROMETHEUS_PORT:-9090}:9090"]
+    depends_on: [api, tool-gateway]
 
 volumes:
   postgres-data:

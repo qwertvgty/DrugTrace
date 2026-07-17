@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Protocol
 
 from sqlalchemy import select
@@ -17,9 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from drugtrace.gateway_tools import TOOL_REGISTRY, EvidenceDraft, ToolSpec
 from drugtrace.models import EvidenceItem, RawArtifact, Run, ToolCall, utcnow
+from drugtrace.observability import record_tool_call, tracer
 
 TOOLUNIVERSE_VERSION = "1.3.1"
-RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
+RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
 def canonical_json(value: object) -> bytes:
@@ -176,6 +178,11 @@ class GatewayService:
         await session.commit()
 
         replayed = False
+        metric_status = "FAILED"
+        started_at = perf_counter()
+        span = tracer("gateway").start_span("gateway.tool.invoke")
+        span.set_attribute("drugtrace.run_id", run_id)
+        span.set_attribute("drugtrace.tool_id", tool_id)
         cache_hit = False
         snapshot_at: datetime | None = None
         raw: dict[str, Any]
@@ -218,6 +225,9 @@ class GatewayService:
             tool_call.replay_snapshot_at = snapshot_at if replayed else None
             tool_call.finished_at = utcnow()
             await session.commit()
+            metric_status = "SUCCEEDED"
+            span.set_attribute("drugtrace.replayed", replayed)
+            span.set_attribute("drugtrace.cache_hit", cache_hit)
             return {
                 "tool_call_id": tool_call.id,
                 "tool_id": tool_id,
@@ -228,6 +238,7 @@ class GatewayService:
                 "data": evidence,
             }
         except Exception as exc:
+            span.record_exception(exc)
             retry_count = exc.retry_count if isinstance(exc, GatewayUpstreamError) else 0
             await session.rollback()
             persisted = await session.get(ToolCall, tool_call_id)
@@ -237,6 +248,10 @@ class GatewayService:
                 persisted.finished_at = utcnow()
                 await session.commit()
             raise
+        finally:
+            record_tool_call(tool_id, metric_status, replayed, started_at)
+            span.set_attribute("drugtrace.status", metric_status)
+            span.end()
 
     async def _fresh_cache(
         self,

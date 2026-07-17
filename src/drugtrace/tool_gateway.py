@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 import httpx
+from opentelemetry.propagate import inject
 
 
 class ToolGateway(Protocol):
@@ -18,9 +19,11 @@ class HttpToolGateway:
 
     async def invoke(self, run_id: str, tool_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(timeout=60) as client:
+            headers = {"x-internal-token": self.token}
+            inject(headers)
             response = await client.post(
                 f"{self.base_url}/internal/v1/tools/{tool_id}:invoke",
-                headers={"x-internal-token": self.token},
+                headers=headers,
                 json={"run_id": run_id, "arguments": arguments},
             )
             response.raise_for_status()

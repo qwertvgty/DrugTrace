@@ -9,6 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from drugtrace.config import Settings, get_settings
 from drugtrace.db import Database
 from drugtrace.models import Approval, EvidenceItem, Review, RunStatus
+from drugtrace.observability import (
+    configure_telemetry,
+    metrics_payload,
+    record_run_status,
+)
 from drugtrace.rag import RagPipeline
 from drugtrace.reporting import ReportComposer
 from drugtrace.repository import WorkflowRepository
@@ -36,6 +41,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="DrugTrace Control Plane", version="0.1.0", lifespan=lifespan)
     app.state.database = database
+    configure_telemetry(app, database.engine, app_settings, "drugtrace-api")
 
     async def session_dependency() -> AsyncIterator[AsyncSession]:
         async with database.sessions() as session:
@@ -52,6 +58,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         run = await WorkflowRepository(session).create_run(
             request, tool_call_budget=app_settings.max_tool_calls_per_run
         )
+        record_run_status(str(run.status))
         return RunAccepted(run_id=run.id, status=RunStatus(run.status))
 
     @app.get("/v1/runs/{run_id}", response_model=RunRead)
@@ -113,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if request.action != "REQUEST_MORE_EVIDENCE":
             await report_composer.refresh(run_id)
+        record_run_status(str(run.status))
         return {"run_id": run_id, "status": str(run.status)}
 
     @app.get("/v1/runs/{run_id}/reviews")
@@ -167,7 +175,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/metrics")
     async def metrics() -> Response:
-        return Response("# Day 1 metrics placeholder\ndrugtrace_up 1\n", media_type="text/plain")
+        payload, media_type = metrics_payload()
+        return Response(payload, media_type=media_type)
 
     return app
 

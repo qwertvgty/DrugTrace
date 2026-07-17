@@ -1,0 +1,89 @@
+{
+  "dataset_version": "day6-v1",
+  "external_api_calls": 0,
+  "metrics": {
+    "citation_accuracy": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 12,
+      "threshold": 0.9,
+      "unit": "ratio",
+      "value": 0.916667
+    },
+    "llm_audit_completeness": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 2,
+      "threshold": 1.0,
+      "unit": "ratio",
+      "value": 1.0
+    },
+    "replay_latency_p95_ms": {
+      "direction": "at_most",
+      "passed": true,
+      "sample_size": 8,
+      "threshold": 20000,
+      "unit": "milliseconds",
+      "value": 1740.0
+    },
+    "retrieval_recall_at_10": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 8,
+      "threshold": 0.8,
+      "unit": "ratio",
+      "value": 0.9375
+    },
+    "reviewer_unsourced_recall": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 1,
+      "threshold": 0.9,
+      "unit": "ratio",
+      "value": 1.0
+    },
+    "schema_first_pass_rate": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 10,
+      "threshold": 0.9,
+      "unit": "ratio",
+      "value": 0.9
+    },
+    "schema_repair_success_rate": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 1,
+      "threshold": 0.95,
+      "unit": "ratio",
+      "value": 1.0
+    },
+    "transient_fault_recovery_rate": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 5,
+      "threshold": 0.8,
+      "unit": "ratio",
+      "value": 1.0
+    },
+    "unsourced_published_claim_rate": {
+      "direction": "at_most",
+      "passed": true,
+      "sample_size": 11,
+      "threshold": 0.05,
+      "unit": "ratio",
+      "value": 0.0
+    },
+    "worker_crash_recovery_rate": {
+      "direction": "at_least",
+      "passed": true,
+      "sample_size": 1,
+      "threshold": 1.0,
+      "unit": "ratio",
+      "value": 1.0
+    }
+  },
+  "mode": "replay",
+  "passed": true,
+  "snapshot_at": "2026-07-17T00:00:00+00:00"
+}

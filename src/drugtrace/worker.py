@@ -3,14 +3,25 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
+from time import perf_counter
 from typing import Any
 
+from opentelemetry import context as otel_context
+from opentelemetry import trace as otel_trace
+from prometheus_client import start_http_server
 from sqlalchemy import select
 
 from drugtrace.config import Settings, get_settings
 from drugtrace.db import Database
 from drugtrace.hermes import HermesRunner
 from drugtrace.models import EvidenceItem, Report, Run, RunStatus, Task, TaskStatus
+from drugtrace.observability import (
+    configure_tracing,
+    record_llm_call,
+    record_run_status,
+    record_stage,
+    tracer,
+)
 from drugtrace.planner import HermesPlanner, Planner
 from drugtrace.rag import RagPipeline
 from drugtrace.reporting import ReportComposer
@@ -98,10 +109,15 @@ class Worker:
                 raise RuntimeError(f"task {task.id} references missing run {task.run_id}")
             stop_heartbeat = asyncio.Event()
             heartbeat = asyncio.create_task(self._maintain_lease(task.id, stop_heartbeat))
+            current = RunStatus(run.status)
+            started_at = perf_counter()
+            span = tracer("worker").start_span("worker.run_stage")
+            span_token = otel_context.attach(otel_trace.set_span_in_context(span))
+            span.set_attribute("drugtrace.run_id", run.id)
+            span.set_attribute("drugtrace.stage", current.value)
             try:
                 if self.settings.stage_delay_seconds:
                     await asyncio.sleep(self.settings.stage_delay_seconds)
-                current = RunStatus(run.status)
                 if current == RunStatus.PLANNING:
                     await self._plan_run(repository, run)
                 elif current == RunStatus.RETRIEVING:
@@ -121,14 +137,22 @@ class Worker:
                 )
                 logger.info("checkpointing run=%s %s -> %s", run.id, run.status, target)
                 await repository.checkpoint(task.id, self.settings.worker_id, target)
+                record_stage(current.value, "success", started_at)
+                record_run_status(target.value)
+                span.set_attribute("drugtrace.target_status", target.value)
                 return True
             except Exception as exc:
+                record_stage(current.value, "failure", started_at)
+                record_run_status(RunStatus.FAILED.value)
+                span.record_exception(exc)
                 logger.exception("pipeline task failed run=%s task=%s", run.id, task.id)
                 await repository.fail_pipeline_task(task.id, self.settings.worker_id, str(exc))
                 return True
             finally:
                 stop_heartbeat.set()
                 await heartbeat
+                otel_context.detach(span_token)
+                span.end()
 
     async def _plan_run(self, repository: WorkflowRepository, run: Run) -> None:
         entity = run.resolved_entity_json
@@ -156,9 +180,15 @@ class Worker:
             remaining_tool_budget=remaining_budget,
         )
         for invocation in generation.invocations:
+            record_llm_call("planner", invocation)
             await repository.record_llm_call(
                 run.id,
-                {"purpose": "planner", **asdict(invocation)},
+                {
+                    "purpose": "planner",
+                    **asdict(invocation),
+                    "model": invocation.model or "unknown",
+                    "estimated_cost_usd": 0.0,
+                },
             )
         await repository.save_plan(
             run.id,
@@ -283,9 +313,16 @@ class Worker:
             allow_additional_search=allow_additional_search,
         )
         for invocation in generation.invocations:
+            record_llm_call("reviewer", invocation)
             await repository.record_llm_call(
                 run_id,
-                {"purpose": "reviewer", "iteration": iteration, **asdict(invocation)},
+                {
+                    "purpose": "reviewer",
+                    "iteration": iteration,
+                    **asdict(invocation),
+                    "model": invocation.model or "unknown",
+                    "estimated_cost_usd": 0.0,
+                },
             )
         output = generation.output.model_dump(mode="json")
         await repository.record_review(
@@ -362,6 +399,8 @@ class Worker:
 async def main() -> None:
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
+    configure_tracing(settings, "drugtrace-worker")
+    start_http_server(settings.metrics_port)
     database = Database(settings.database_url)
     try:
         await Worker(database, settings).run_forever()

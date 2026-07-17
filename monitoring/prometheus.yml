@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: drugtrace-api
+    static_configs:
+      - targets: ["api:8000"]
+
+  - job_name: drugtrace-tool-gateway
+    static_configs:
+      - targets: ["tool-gateway:8001"]
+
+  - job_name: drugtrace-worker
+    static_configs:
+      - targets: ["host.docker.internal:9002"]

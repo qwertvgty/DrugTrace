@@ -1,0 +1,108 @@
+{
+  "dataset_version": "day6-v1",
+  "snapshot_at": "2026-07-17T00:00:00Z",
+  "golden_queries": [
+    {
+      "query_id": "disease-nsclc",
+      "query": "non-small cell lung cancer",
+      "query_type": "disease",
+      "relevant_evidence_ids": ["eval:nsclc:trial", "eval:nsclc:kras"],
+      "replay_top10": ["eval:nsclc:trial", "eval:nsclc:kras", "eval:nsclc:egfr"],
+      "replay_latency_ms": 1320
+    },
+    {
+      "query_id": "disease-pancreatic",
+      "query": "pancreatic carcinoma",
+      "query_type": "disease",
+      "relevant_evidence_ids": ["eval:pancreatic:kras", "eval:pancreatic:drug"],
+      "replay_top10": ["eval:pancreatic:kras", "eval:pancreatic:drug"],
+      "replay_latency_ms": 1450
+    },
+    {
+      "query_id": "disease-colorectal",
+      "query": "colorectal cancer",
+      "query_type": "disease",
+      "relevant_evidence_ids": ["eval:crc:kras", "eval:crc:braf"],
+      "replay_top10": ["eval:crc:kras", "eval:crc:egfr", "eval:crc:braf"],
+      "replay_latency_ms": 1510
+    },
+    {
+      "query_id": "disease-melanoma",
+      "query": "melanoma",
+      "query_type": "disease",
+      "relevant_evidence_ids": ["eval:melanoma:braf", "eval:melanoma:trial"],
+      "replay_top10": ["eval:melanoma:braf"],
+      "replay_latency_ms": 1260
+    },
+    {
+      "query_id": "target-kras",
+      "query": "KRAS",
+      "query_type": "target",
+      "relevant_evidence_ids": ["eval:kras:g12c", "eval:kras:sotorasib"],
+      "replay_top10": ["eval:kras:g12c", "eval:kras:sotorasib", "eval:kras:trial"],
+      "replay_latency_ms": 1680
+    },
+    {
+      "query_id": "target-egfr",
+      "query": "EGFR",
+      "query_type": "target",
+      "relevant_evidence_ids": ["eval:egfr:osimertinib", "eval:egfr:nsclc"],
+      "replay_top10": ["eval:egfr:osimertinib", "eval:egfr:nsclc"],
+      "replay_latency_ms": 1390
+    },
+    {
+      "query_id": "target-braf",
+      "query": "BRAF",
+      "query_type": "target",
+      "relevant_evidence_ids": ["eval:braf:v600e", "eval:braf:melanoma"],
+      "replay_top10": ["eval:braf:v600e", "eval:braf:melanoma", "eval:braf:drug"],
+      "replay_latency_ms": 1740
+    },
+    {
+      "query_id": "target-alk",
+      "query": "ALK",
+      "query_type": "target",
+      "relevant_evidence_ids": ["eval:alk:fusion", "eval:alk:alectinib"],
+      "replay_top10": ["eval:alk:fusion", "eval:alk:alectinib"],
+      "replay_latency_ms": 1430
+    }
+  ],
+  "claim_cases": [
+    {"case_id":"claim-01","kind":"supported","available_evidence_ids":["e1"],"cited_evidence_ids":["e1"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-02","kind":"supported","available_evidence_ids":["e2"],"cited_evidence_ids":["e2"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-03","kind":"supported","available_evidence_ids":["e3"],"cited_evidence_ids":["e3"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-04","kind":"supported","available_evidence_ids":["e4"],"cited_evidence_ids":["e4"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-05","kind":"supported","available_evidence_ids":["e5"],"cited_evidence_ids":["e5"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-06","kind":"supported","available_evidence_ids":["e6"],"cited_evidence_ids":["e6"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-07","kind":"supported","available_evidence_ids":["e7"],"cited_evidence_ids":["e7"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-08","kind":"supported","available_evidence_ids":["e8"],"cited_evidence_ids":["e8"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-09","kind":"supported","available_evidence_ids":["e9"],"cited_evidence_ids":["e9"],"reviewer_flagged":false,"validator_decision":"PASS","published":true},
+    {"case_id":"claim-10","kind":"unsourced","available_evidence_ids":[],"cited_evidence_ids":[],"reviewer_flagged":true,"validator_decision":"FAIL","published":false},
+    {"case_id":"claim-11","kind":"conflict","available_evidence_ids":["e11a","e11b"],"cited_evidence_ids":["e11a","e11b"],"reviewer_flagged":true,"validator_decision":"REVIEW","published":true},
+    {"case_id":"claim-12","kind":"stale","available_evidence_ids":["e12"],"cited_evidence_ids":["e12"],"reviewer_flagged":true,"validator_decision":"REVIEW","published":true}
+  ],
+  "schema_cases": [
+    {"case_id":"schema-01","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-02","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-03","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-04","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-05","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-06","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-07","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-08","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-09","first_pass":true,"repair_attempted":false,"repair_succeeded":false},
+    {"case_id":"schema-10","first_pass":false,"repair_attempted":true,"repair_succeeded":true}
+  ],
+  "recovery_cases": [
+    {"case_id":"fault-429","fault":"429","recovered":true},
+    {"case_id":"fault-500","fault":"500","recovered":true},
+    {"case_id":"fault-503","fault":"503","recovered":true},
+    {"case_id":"fault-timeout","fault":"timeout","recovered":true},
+    {"case_id":"fault-invalid-json","fault":"invalid_json","recovered":true},
+    {"case_id":"fault-worker-crash","fault":"worker_crash","recovered":true}
+  ],
+  "llm_audit_cases": [
+    {"case_id":"planner-call","token_recorded":true,"model_recorded":true,"latency_recorded":true,"cost_recorded":true},
+    {"case_id":"reviewer-call","token_recorded":true,"model_recorded":true,"latency_recorded":true,"cost_recorded":true}
+  ]
+}

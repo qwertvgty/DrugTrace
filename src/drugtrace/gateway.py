@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import ValidationError
 
 from drugtrace.config import Settings, get_settings
@@ -17,6 +17,7 @@ from drugtrace.gateway_service import (
 )
 from drugtrace.gateway_tools import TOOL_IDS
 from drugtrace.models import ToolCall
+from drugtrace.observability import configure_telemetry, metrics_payload
 from drugtrace.schemas import ToolInvokeRequest, ToolInvokeResponse
 
 
@@ -42,6 +43,7 @@ def create_app(
 
     app = FastAPI(title="DrugTrace Restricted Tool Gateway", version="0.2.0", lifespan=lifespan)
     app.state.database = database
+    configure_telemetry(app, database.engine, app_settings, "drugtrace-tool-gateway")
 
     def authenticate(x_internal_token: str = Header(default="")) -> None:
         if x_internal_token != app_settings.gateway_token:
@@ -56,6 +58,11 @@ def create_app(
             "tooluniverse_version": "1.3.1",
             "tools": sorted(TOOL_IDS),
         }
+
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        payload, media_type = metrics_payload()
+        return Response(payload, media_type=media_type)
 
     @app.post(
         "/internal/v1/tools/{tool_id}:invoke",
