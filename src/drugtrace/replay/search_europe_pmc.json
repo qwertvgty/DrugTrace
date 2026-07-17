@@ -1,0 +1,1 @@
+{"tool_id":"search_europe_pmc","arguments":{"query":"KRAS G12C","limit":20},"retrieved_at":"2026-07-01T00:00:00Z","tooluniverse_version":"1.3.1","raw_response":{"results":[{"pmcid":"PMC10022855","pmid":"36968226","title":"Targeting KRAS G12C","abstractText":"Review of KRAS G12C targeted therapies.","firstPublicationDate":"2023-03-01"}]}}

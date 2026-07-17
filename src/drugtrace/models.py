@@ -63,6 +63,12 @@ class Run(Base):
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(Integer, default=1)
+    plan_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    resolved_entity_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    planner_repair_count: Mapped[int] = mapped_column(Integer, default=0)
+    tool_call_budget: Mapped[int] = mapped_column(Integer, default=20)
+    tool_calls_used: Mapped[int] = mapped_column(Integer, default=0)
+    supplemental_searches_used: Mapped[int] = mapped_column(Integer, default=0)
     tasks: Mapped[list[Task]] = relationship(back_populates="run", cascade="all, delete-orphan")
     report: Mapped[Report | None] = relationship(back_populates="run", uselist=False)
 
@@ -81,6 +87,14 @@ class Task(Base):
     lease_owner: Mapped[str | None] = mapped_column(String(128))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    planner_task_id: Mapped[str | None] = mapped_column(String(100), index=True)
+    objective: Mapped[str | None] = mapped_column(Text)
+    tool_id: Mapped[str | None] = mapped_column(String(100))
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    depends_on: Mapped[list[str]] = mapped_column(JSON, default=list)
+    result: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    is_supplemental: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -97,6 +111,9 @@ class ToolCall(Base):
     status: Mapped[str] = mapped_column(String(32))
     response_sha256: Mapped[str | None] = mapped_column(String(64))
     retry_count: Mapped[int] = mapped_column(Integer, default=0)
+    tooluniverse_version: Mapped[str] = mapped_column(String(32), default="1.3.1")
+    replayed: Mapped[bool] = mapped_column(default=False)
+    replay_snapshot_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

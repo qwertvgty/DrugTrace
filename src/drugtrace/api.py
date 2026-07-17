@@ -10,7 +10,14 @@ from drugtrace.config import Settings, get_settings
 from drugtrace.db import Database
 from drugtrace.models import Approval, EvidenceItem, RunStatus
 from drugtrace.repository import WorkflowRepository
-from drugtrace.schemas import ApprovalRequest, ReportRead, RunAccepted, RunCreate, RunRead
+from drugtrace.schemas import (
+    ApprovalRequest,
+    EvidenceRead,
+    ReportRead,
+    RunAccepted,
+    RunCreate,
+    RunRead,
+)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -39,7 +46,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_run(
         request: RunCreate, session: Annotated[AsyncSession, Depends(session_dependency)]
     ) -> RunAccepted:
-        run = await WorkflowRepository(session).create_run(request)
+        run = await WorkflowRepository(session).create_run(
+            request, tool_call_budget=app_settings.max_tool_calls_per_run
+        )
         return RunAccepted(run_id=run.id, status=RunStatus(run.status))
 
     @app.get("/v1/runs/{run_id}", response_model=RunRead)
@@ -69,7 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         return {
             "run_id": run_id,
-            "items": [{"evidence_id": item.id, "source": item.source} for item in evidence],
+            "items": [
+                EvidenceRead.model_validate(item).model_dump(mode="json") for item in evidence
+            ],
         }
 
     @app.post("/v1/runs/{run_id}/approval", status_code=status.HTTP_202_ACCEPTED)

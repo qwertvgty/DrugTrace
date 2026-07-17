@@ -4,6 +4,8 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .venv/
+.tooluniverse/
+.drugtrace-tooluniverse/
 .env
 *.db
 htmlcov/
@@ -14,4 +16,3 @@ build/
 .idea/
 .vscode/
 PLAN.md
-

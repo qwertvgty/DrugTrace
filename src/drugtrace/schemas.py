@@ -31,6 +31,12 @@ class RunRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     completed_at: datetime | None
+    plan: dict[str, Any] = Field(validation_alias="plan_json")
+    resolved_entity: dict[str, Any] = Field(validation_alias="resolved_entity_json")
+    planner_repair_count: int
+    tool_call_budget: int
+    tool_calls_used: int
+    supplemental_searches_used: int
 
 
 class RunAccepted(BaseModel):
@@ -44,6 +50,26 @@ class ReportRead(BaseModel):
     report_json: dict[str, Any]
     markdown: str
     created_at: datetime
+
+
+class EvidenceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    evidence_id: str = Field(validation_alias="id")
+    source: str
+    source_record_id: str
+    source_url: str
+    evidence_type: str
+    subject: str
+    predicate: str
+    object: str
+    title: str
+    summary: str
+    published_at: datetime | None
+    source_updated_at: datetime | None
+    retrieved_at: datetime
+    raw_artifact_id: str
+    raw_sha256: str
+    tool_call_id: str
 
 
 class ApprovalRequest(BaseModel):
@@ -62,4 +88,7 @@ class ToolInvokeResponse(BaseModel):
     tool_call_id: str
     tool_id: str
     replayed: bool = False
+    cache_hit: bool = False
+    raw_sha256: str
+    tooluniverse_version: str
     data: list[dict[str, Any]] = Field(default_factory=lambda: [])

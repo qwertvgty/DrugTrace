@@ -1,0 +1,1 @@
+{"tool_id":"get_known_drugs","arguments":{"target_id":"ENSG00000133703","limit":20},"retrieved_at":"2026-07-01T00:00:00Z","tooluniverse_version":"1.3.1","raw_response":{"data":[{"drugId":"CHEMBL4594360","prefName":"SOTORASIB","mechanismOfAction":"KRAS G12C inhibitor","updatedAt":"2026-06-30"}]}}

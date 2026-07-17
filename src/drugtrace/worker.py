@@ -2,15 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import asdict
+from typing import Any
 
 from drugtrace.config import Settings, get_settings
 from drugtrace.db import Database
-from drugtrace.models import RunStatus
+from drugtrace.hermes import HermesRunner
+from drugtrace.models import Run, RunStatus, Task, TaskStatus
+from drugtrace.planner import HermesPlanner, Planner
 from drugtrace.repository import WorkflowRepository
 from drugtrace.state_machine import next_fake_status
 from drugtrace.tool_gateway import HttpToolGateway, ToolGateway
 
 logger = logging.getLogger(__name__)
+
+SOURCE_BY_TOOL = {
+    "resolve_biomedical_entity": "open_targets",
+    "get_target_disease_associations": "open_targets",
+    "get_known_drugs": "open_targets",
+    "search_clinical_trials": "clinicaltrials_gov",
+    "search_pubmed": "pubmed",
+    "fetch_pubmed_articles": "pubmed",
+    "search_europe_pmc": "europe_pmc",
+    "search_chembl": "chembl",
+}
 
 
 class Worker:
@@ -19,10 +34,22 @@ class Worker:
         database: Database,
         settings: Settings,
         gateway: ToolGateway | None = None,
+        planner: Planner | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
         self.gateway = gateway or HttpToolGateway(settings.gateway_url, settings.gateway_token)
+        self.planner = planner or HermesPlanner(
+            HermesRunner(settings),
+            settings.hermes_planner_profile,
+            settings.hermes_planner_model,
+            settings.max_planner_repairs,
+        )
+        self._global_tools = asyncio.Semaphore(settings.max_parallel_tools)
+        self._source_tools = {
+            source: asyncio.Semaphore(settings.max_parallel_per_source)
+            for source in set(SOURCE_BY_TOOL.values())
+        }
 
     async def _maintain_lease(self, task_id: str, stop: asyncio.Event) -> None:
         while True:
@@ -54,21 +81,144 @@ class Worker:
             try:
                 if self.settings.stage_delay_seconds:
                     await asyncio.sleep(self.settings.stage_delay_seconds)
-                if RunStatus(run.status) == RunStatus.RETRIEVING:
-                    arguments: dict[str, object] = {"query": run.query}
-                    response = await self.gateway.invoke(
-                        run.id, "resolve_biomedical_entity", arguments
-                    )
-                    await repository.record_tool_call(
-                        run.id, "resolve_biomedical_entity", arguments, response
-                    )
-                target = next_fake_status(RunStatus(run.status))
+                current = RunStatus(run.status)
+                if current == RunStatus.PLANNING:
+                    await self._plan_run(repository, run)
+                elif current == RunStatus.RETRIEVING:
+                    await self._execute_plan(run.id)
+                target = next_fake_status(current)
                 logger.info("checkpointing run=%s %s -> %s", run.id, run.status, target)
                 await repository.checkpoint(task.id, self.settings.worker_id, target)
+                return True
+            except Exception as exc:
+                logger.exception("pipeline task failed run=%s task=%s", run.id, task.id)
+                await repository.fail_pipeline_task(task.id, self.settings.worker_id, str(exc))
                 return True
             finally:
                 stop_heartbeat.set()
                 await heartbeat
+
+    async def _plan_run(self, repository: WorkflowRepository, run: Run) -> None:
+        entity = run.resolved_entity_json
+        if not entity:
+            await repository.reserve_tool_calls(run.id, 1)
+            response = await self.gateway.invoke(
+                run.id,
+                "resolve_biomedical_entity",
+                {"query": run.query, "entity_type": run.query_type},
+            )
+            entity = self._resolved_entity(response, run.query_type)
+            await repository.save_resolved_entity(run.id, entity)
+
+        refreshed = await repository.get_run(run.id)
+        if refreshed is None:
+            raise LookupError("run not found")
+        if refreshed.plan_json:
+            return
+        remaining_budget = refreshed.tool_call_budget - refreshed.tool_calls_used
+        generation = await self.planner.generate(
+            query=refreshed.query,
+            query_type=refreshed.query_type,
+            research_focus=refreshed.research_focus,
+            candidates=[entity],
+            remaining_tool_budget=remaining_budget,
+        )
+        for invocation in generation.invocations:
+            await repository.record_llm_call(
+                run.id,
+                {"purpose": "planner", **asdict(invocation)},
+            )
+        await repository.save_plan(
+            run.id,
+            generation.plan.model_dump(mode="json"),
+            generation.repair_count,
+        )
+
+    @staticmethod
+    def _resolved_entity(response: dict[str, Any], query_type: str) -> dict[str, str]:
+        items = response.get("data")
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            raise ValueError("entity resolution returned no candidates")
+        candidate = items[0]
+        canonical_id = str(candidate.get("source_record_id") or "")
+        name = str(candidate.get("object") or candidate.get("title") or "")
+        if not canonical_id or not name:
+            raise ValueError("entity resolution candidate is missing canonical fields")
+        entity_type = query_type
+        if entity_type == "auto":
+            entity_type = "target" if canonical_id.startswith("ENSG") else "disease"
+        if entity_type not in {"target", "disease"}:
+            raise ValueError(f"unsupported resolved entity type: {entity_type}")
+        return {"name": name, "type": entity_type, "canonical_id": canonical_id}
+
+    async def _execute_plan(self, run_id: str) -> None:
+        while True:
+            async with self.database.sessions() as session:
+                tasks = await WorkflowRepository(session).list_research_tasks(run_id)
+            pending = [
+                task for task in tasks if task.status in {TaskStatus.PENDING, TaskStatus.RUNNING}
+            ]
+            if not pending:
+                break
+            completed = {
+                task.planner_task_id
+                for task in tasks
+                if task.status == TaskStatus.COMPLETED and task.planner_task_id
+            }
+            failed = {
+                task.planner_task_id
+                for task in tasks
+                if task.status == TaskStatus.FAILED and task.planner_task_id
+            }
+            dependency_blocked = [
+                task for task in pending if set(task.depends_on).intersection(failed)
+            ]
+            for task in dependency_blocked:
+                async with self.database.sessions() as session:
+                    await WorkflowRepository(session).finish_research_task(
+                        task.id, error="dependency failed"
+                    )
+            ready = [
+                task
+                for task in pending
+                if task not in dependency_blocked and set(task.depends_on).issubset(completed)
+            ]
+            if not ready and not dependency_blocked:
+                raise RuntimeError("research task DAG made no progress")
+            if ready:
+                for task in ready:
+                    async with self.database.sessions() as session:
+                        await WorkflowRepository(session).set_research_task_running(task.id)
+                await asyncio.gather(*(self._execute_research_task(task) for task in ready))
+
+        async with self.database.sessions() as session:
+            finished = await WorkflowRepository(session).list_research_tasks(run_id)
+        if not any(task.status == TaskStatus.COMPLETED for task in finished):
+            raise RuntimeError("all planned data-source calls failed")
+
+    async def _execute_research_task(self, planned: Task) -> None:
+        if planned.tool_id is None:
+            async with self.database.sessions() as session:
+                await WorkflowRepository(session).finish_research_task(
+                    planned.id, error="planned task has no tool_id"
+                )
+            return
+        source = SOURCE_BY_TOOL[planned.tool_id]
+        try:
+            async with self._global_tools, self._source_tools[source]:
+                response = await self.gateway.invoke(
+                    planned.run_id,
+                    planned.tool_id,
+                    planned.arguments,
+                )
+        except Exception as exc:
+            async with self.database.sessions() as session:
+                await WorkflowRepository(session).finish_research_task(
+                    planned.id, error=str(exc)[:4000]
+                )
+            return
+        async with self.database.sessions() as session:
+            await WorkflowRepository(session).finish_research_task(planned.id, result=response)
 
     async def run_forever(self) -> None:
         while True:

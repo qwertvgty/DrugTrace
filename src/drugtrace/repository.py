@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from drugtrace.models import (
+    LlmCall,
     RawArtifact,
     Report,
     Run,
@@ -32,14 +34,14 @@ class WorkflowRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
 
-    async def create_run(self, request: RunCreate) -> Run:
-        run = Run(id=new_id(), **request.model_dump())
+    async def create_run(self, request: RunCreate, tool_call_budget: int = 20) -> Run:
+        run = Run(id=new_id(), tool_call_budget=tool_call_budget, **request.model_dump())
         task_hash = canonical_hash(request.model_dump())
         run.tasks.append(
             Task(
-                task_type="fake_pipeline",
+                task_type="pipeline",
                 canonical_args_hash=task_hash,
-                idempotency_key=f"{run.id}:fake_pipeline:{task_hash}",
+                idempotency_key=f"{run.id}:pipeline:{task_hash}",
             )
         )
         self.session.add(run)
@@ -62,7 +64,7 @@ class WorkflowRepository:
         )
         statement = (
             select(Task)
-            .where(claimable)
+            .where(claimable, Task.task_type.in_(("pipeline", "fake_pipeline")))
             .order_by(Task.created_at)
             .limit(1)
             .with_for_update(skip_locked=True)
@@ -90,6 +92,126 @@ class WorkflowRepository:
         task.lease_expires_at = now + timedelta(seconds=lease_seconds)
         await self.session.commit()
         return True
+
+    async def save_resolved_entity(self, run_id: str, entity: dict[str, Any]) -> None:
+        run = await self.session.get(Run, run_id)
+        if run is None:
+            raise LookupError("run not found")
+        run.resolved_entity_json = entity
+        await self.session.commit()
+
+    async def reserve_tool_calls(self, run_id: str, count: int) -> int:
+        statement = select(Run).where(Run.id == run_id).with_for_update()
+        run = (await self.session.execute(statement)).scalar_one()
+        if count < 0 or run.tool_calls_used + count > run.tool_call_budget:
+            raise ValueError(
+                f"tool-call budget exceeded: {run.tool_calls_used}+{count}>{run.tool_call_budget}"
+            )
+        run.tool_calls_used += count
+        await self.session.commit()
+        return run.tool_call_budget - run.tool_calls_used
+
+    async def reserve_supplemental_search(
+        self,
+        run_id: str,
+        count: int,
+        max_supplemental_searches: int = 1,
+    ) -> int:
+        statement = select(Run).where(Run.id == run_id).with_for_update()
+        run = (await self.session.execute(statement)).scalar_one()
+        if run.supplemental_searches_used >= max_supplemental_searches:
+            raise ValueError("supplemental-search limit exceeded")
+        if count < 1 or run.tool_calls_used + count > run.tool_call_budget:
+            raise ValueError("tool-call budget exceeded by supplemental search")
+        run.supplemental_searches_used += 1
+        run.tool_calls_used += count
+        await self.session.commit()
+        return run.tool_call_budget - run.tool_calls_used
+
+    async def save_plan(
+        self,
+        run_id: str,
+        plan: dict[str, Any],
+        repair_count: int,
+    ) -> None:
+        run = await self.session.get(Run, run_id)
+        if run is None:
+            raise LookupError("run not found")
+        if run.plan_json:
+            return
+        subtasks = plan.get("subtasks", [])
+        await self.reserve_tool_calls(run_id, len(subtasks))
+        run = await self.session.get(Run, run_id)
+        assert run is not None
+        run.plan_json = plan
+        run.planner_repair_count = repair_count
+        for subtask in subtasks:
+            arguments = subtask["arguments"]
+            task_hash = canonical_hash({"tool_id": subtask["tool_id"], "arguments": arguments})
+            self.session.add(
+                Task(
+                    run_id=run_id,
+                    task_type="tool",
+                    planner_task_id=subtask["task_id"],
+                    objective=subtask["objective"],
+                    tool_id=subtask["tool_id"],
+                    arguments=arguments,
+                    depends_on=subtask["depends_on"],
+                    canonical_args_hash=task_hash,
+                    idempotency_key=f"{run_id}:{subtask['task_id']}:{task_hash}",
+                )
+            )
+        await self.session.commit()
+
+    async def list_research_tasks(self, run_id: str) -> list[Task]:
+        statement = (
+            select(Task)
+            .where(Task.run_id == run_id, Task.task_type == "tool")
+            .order_by(Task.created_at, Task.planner_task_id)
+        )
+        return list((await self.session.scalars(statement)).all())
+
+    async def set_research_task_running(self, task_id: str) -> Task:
+        task = await self.session.get(Task, task_id)
+        if task is None or task.task_type != "tool":
+            raise LookupError("research task not found")
+        task.status = TaskStatus.RUNNING
+        task.attempts += 1
+        task.error = None
+        await self.session.commit()
+        return task
+
+    async def finish_research_task(
+        self,
+        task_id: str,
+        *,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> None:
+        task = await self.session.get(Task, task_id)
+        if task is None:
+            raise LookupError("research task not found")
+        task.status = TaskStatus.COMPLETED if error is None else TaskStatus.FAILED
+        task.result = result or {}
+        task.error = error
+        await self.session.commit()
+
+    async def record_llm_call(self, run_id: str, payload: dict[str, Any]) -> None:
+        self.session.add(LlmCall(run_id=run_id, payload=payload))
+        await self.session.commit()
+
+    async def fail_pipeline_task(self, task_id: str, worker_id: str, error: str) -> None:
+        statement = select(Task).options(selectinload(Task.run)).where(Task.id == task_id)
+        task = (await self.session.execute(statement)).scalar_one()
+        if task.lease_owner != worker_id:
+            raise PermissionError("task lease is not owned by this worker")
+        task.status = TaskStatus.FAILED
+        task.error = error[:4000]
+        task.lease_owner = None
+        task.lease_expires_at = None
+        task.run.status = RunStatus.FAILED
+        task.run.last_error = error[:4000]
+        await self.session.commit()
 
     async def record_tool_call(
         self,
@@ -149,15 +271,19 @@ class WorkflowRepository:
                         report_json={
                             "run_id": run.id,
                             "query": run.query,
+                            "resolved_entity": run.resolved_entity_json,
+                            "plan": run.plan_json,
                             "claims": [],
                             "evidence": [],
                             "notice": (
-                                "Day 1 fake-gateway report; no biomedical conclusions generated."
+                                "Day 3 retrieval completed; structured report composition "
+                                "is scheduled for Day 4."
                             ),
                         },
                         markdown=(
                             f"# DrugTrace report: {run.query}\n\n"
-                            "Day 1 empty report. No biomedical conclusions were generated.\n"
+                            "Day 3 retrieval completed. No biomedical conclusions were generated; "
+                            "report composition is scheduled for Day 4.\n"
                         ),
                     )
                 )
