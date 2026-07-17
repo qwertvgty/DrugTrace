@@ -6,7 +6,7 @@ human review history.
 
 > Research intelligence only. This project does not provide clinical diagnosis or treatment advice.
 
-## Days 1–4 vertical slice
+## Days 1–5 vertical slice
 
 - FastAPI control plane with run creation, status, report, evidence, approval, and cancellation routes.
 - Restricted Tool Gateway with internal token authentication and eight stable public tool IDs.
@@ -29,6 +29,13 @@ human review history.
 - pgvector HNSW retrieval plus PostgreSQL full-text search, fused with Reciprocal Rank Fusion.
 - Deterministic Claim–Evidence binding, explainable confidence scores, source-gap/conflict screening,
   and versioned JSON, Markdown, and HTML reports.
+- Hermes Reviewer support with strict structured output, one repair attempt, reference/tool
+  validation, and one bounded supplemental-retrieval round.
+- A deterministic publication gate that blocks malformed or unsourced claims, foreign evidence,
+  invented PMID/NCT/URLs, duplicate claims/evidence, confidence mismatches, and Reviewer failures.
+- PASS, REVIEW, and FAIL routing with human ACCEPT, EDIT, REJECT, and REQUEST_MORE_EVIDENCE actions.
+- Versioned, append-only Reviewer, Validator, and human-approval audit records, also embedded in
+  refreshed report artifacts.
 - Streamlit status UI, Docker Compose, lint/type/test tooling, and GitHub Actions CI.
 
 ## Quick start
@@ -41,7 +48,7 @@ docker compose up --build
 Open the UI at <http://localhost:8501>, API docs at <http://localhost:8000/docs>, and the gateway
 health endpoint at <http://localhost:8001/health>.
 
-The control plane and data services run in Compose. The Day 3 Agent Worker runs in WSL2 so it can
+The control plane and data services run in Compose. The Agent Worker runs in WSL2 so it can
 invoke the Linux Hermes installation. From WSL, after Compose is healthy:
 
 ```bash
@@ -159,6 +166,24 @@ The report API returns JSON, Markdown, and standalone HTML. Every claim contains
 `EvidenceItem` link and a separate external source link; the Streamlit UI exposes all three formats
 as downloads.
 
+## Review, validation, and approval
+
+At `REVIEWING`, the isolated `drugtrace-reviewer` Hermes profile receives only the current report,
+current-run evidence, and schemas for the eight restricted tools. Its claim and evidence references
+are validated deterministically. If necessary, it may request one budgeted supplemental retrieval
+round; the report is then rebuilt and reviewed again with further retrieval disabled.
+
+At `VALIDATING`, a non-LLM quality gate independently checks report schema, persisted
+Claim–Evidence links, identifiers, URLs, time/confidence fields, duplicates, conflicts, Replay age,
+source gaps, and Reviewer findings. Clean output completes as `PASS`; reviewable risk becomes
+`WAITING_APPROVAL`; publication-breaking errors make the run `FAILED`.
+
+The Streamlit approval page shows flagged claims, reasons, supporting/conflicting source links, and
+retrieval timestamps. Decisions are sent to `POST /v1/runs/{run_id}/approval`. Human edits preserve
+the previous text, rejections disappear from refreshed reports, and every action records operator,
+time, note, and run version. Reviewer/Validator and approval history are available from the
+`/reviews` and `/approvals` endpoints.
+
 ## Crash recovery demonstration
 
 1. Start Compose and create a run.
@@ -174,6 +199,6 @@ The integration suite also verifies expired-lease reclamation deterministically.
 
 ## Repository status
 
-Day 4 implements hybrid literature retrieval and evidence-bound structured reporting. Hermes
-Reviewer, deterministic validation gates, and the approval UI remain scheduled for Days 5–7 in
-[PLAN.md](PLAN.md).
+Day 5 completes the Reviewer → deterministic Validator → human-approval vertical slice. Day 6 adds
+Golden Query evaluation, systematic fault injection, OpenTelemetry/Jaeger, Prometheus metrics, and
+repeatable Replay evaluation as described in [PLAN.md](PLAN.md).

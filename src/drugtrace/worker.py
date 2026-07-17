@@ -5,16 +5,21 @@ import logging
 from dataclasses import asdict
 from typing import Any
 
+from sqlalchemy import select
+
 from drugtrace.config import Settings, get_settings
 from drugtrace.db import Database
 from drugtrace.hermes import HermesRunner
-from drugtrace.models import Run, RunStatus, Task, TaskStatus
+from drugtrace.models import EvidenceItem, Report, Run, RunStatus, Task, TaskStatus
 from drugtrace.planner import HermesPlanner, Planner
 from drugtrace.rag import RagPipeline
 from drugtrace.reporting import ReportComposer
 from drugtrace.repository import WorkflowRepository
+from drugtrace.reviewer import HermesReviewer, Reviewer, ReviewerOutput
+from drugtrace.schemas import EvidenceRead
 from drugtrace.state_machine import next_fake_status
 from drugtrace.tool_gateway import HttpToolGateway, ToolGateway
+from drugtrace.validator import DeterministicValidator
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +44,8 @@ class Worker:
         planner: Planner | None = None,
         rag: RagPipeline | None = None,
         composer: ReportComposer | None = None,
+        reviewer: Reviewer | None = None,
+        validator: DeterministicValidator | None = None,
     ) -> None:
         self.database = database
         self.settings = settings
@@ -51,6 +58,13 @@ class Worker:
         )
         self.rag = rag or RagPipeline(database, settings)
         self.composer = composer or ReportComposer(database, self.rag)
+        self.reviewer = reviewer or HermesReviewer(
+            HermesRunner(settings),
+            settings.hermes_reviewer_profile,
+            settings.hermes_reviewer_model,
+            settings.max_reviewer_repairs,
+        )
+        self.validator = validator or DeterministicValidator(database)
         self._global_tools = asyncio.Semaphore(settings.max_parallel_tools)
         self._source_tools = {
             source: asyncio.Semaphore(settings.max_parallel_per_source)
@@ -98,7 +112,13 @@ class Worker:
                     await self.rag.index(run.id)
                 elif current == RunStatus.SYNTHESIZING:
                     await self.composer.compose(run.id)
-                target = next_fake_status(current)
+                elif current == RunStatus.REVIEWING:
+                    await self._review_run(repository, run)
+                target = (
+                    await self._validation_target(repository, run)
+                    if current == RunStatus.VALIDATING
+                    else next_fake_status(current)
+                )
                 logger.info("checkpointing run=%s %s -> %s", run.id, run.status, target)
                 await repository.checkpoint(task.id, self.settings.worker_id, target)
                 return True
@@ -231,6 +251,107 @@ class Worker:
             return
         async with self.database.sessions() as session:
             await WorkflowRepository(session).finish_research_task(planned.id, result=response)
+
+    async def _review_inputs(self, run_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        async with self.database.sessions() as session:
+            report = (
+                await session.execute(select(Report).where(Report.run_id == run_id))
+            ).scalar_one_or_none()
+            if report is None:
+                raise LookupError("report not found")
+            evidence = list(
+                (
+                    await session.scalars(select(EvidenceItem).where(EvidenceItem.run_id == run_id))
+                ).all()
+            )
+        return report.report_json, [
+            EvidenceRead.model_validate(item).model_dump(mode="json") for item in evidence
+        ]
+
+    async def _invoke_reviewer(
+        self,
+        repository: WorkflowRepository,
+        run_id: str,
+        *,
+        allow_additional_search: bool,
+        iteration: int,
+    ) -> ReviewerOutput:
+        report, evidence = await self._review_inputs(run_id)
+        generation = await self.reviewer.review(
+            report=report,
+            evidence=evidence,
+            allow_additional_search=allow_additional_search,
+        )
+        for invocation in generation.invocations:
+            await repository.record_llm_call(
+                run_id,
+                {"purpose": "reviewer", "iteration": iteration, **asdict(invocation)},
+            )
+        output = generation.output.model_dump(mode="json")
+        await repository.record_review(
+            run_id,
+            {
+                "purpose": "reviewer",
+                "iteration": iteration,
+                "repair_count": generation.repair_count,
+                "output": output,
+            },
+        )
+        return generation.output
+
+    async def _review_run(self, repository: WorkflowRepository, run: Run) -> None:
+        allow_search = run.supplemental_searches_used < self.settings.max_supplemental_searches
+        output = await self._invoke_reviewer(
+            repository,
+            run.id,
+            allow_additional_search=allow_search,
+            iteration=1,
+        )
+        requests = [item.model_dump(mode="json") for item in output.additional_search_requests]
+        if requests:
+            await repository.reserve_supplemental_search(
+                run.id,
+                len(requests),
+                self.settings.max_supplemental_searches,
+            )
+            await repository.add_supplemental_tasks(run.id, requests)
+            await self._execute_plan(run.id)
+            await self.rag.normalize(run.id)
+            await self.rag.index(run.id)
+            await repository.clear_synthesis_artifacts(run.id)
+            await self.composer.compose(run.id)
+            output = await self._invoke_reviewer(
+                repository,
+                run.id,
+                allow_additional_search=False,
+                iteration=2,
+            )
+        flagged = {
+            item.claim_id
+            for item in output.claim_reviews
+            if item.decision in {"UNSUPPORTED", "CONFLICT"}
+        }
+        flagged.update(claim_id for conflict in output.conflicts for claim_id in conflict.claim_ids)
+        await repository.mark_claims_for_review(run.id, flagged)
+        if flagged:
+            await self.composer.refresh(run.id)
+
+    async def _validation_target(self, repository: WorkflowRepository, run: Run) -> RunStatus:
+        reviewer_payload = await repository.latest_review_payload(run.id)
+        result = await self.validator.validate(run.id, reviewer_payload)
+        await repository.record_review(
+            run.id,
+            {"purpose": "validator", "output": result.model_dump()},
+        )
+        if result.decision == "PASS":
+            return RunStatus.COMPLETED
+        if result.decision == "FAIL":
+            return RunStatus.FAILED
+        flagged = {issue.claim_id for issue in result.issues if issue.claim_id}
+        await repository.mark_claims_for_review(run.id, flagged)
+        if flagged:
+            await self.composer.refresh(run.id)
+        return RunStatus.WAITING_APPROVAL
 
     async def run_forever(self) -> None:
         while True:

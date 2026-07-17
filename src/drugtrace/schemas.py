@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from drugtrace.models import RunStatus
 
@@ -78,6 +78,20 @@ class ApprovalRequest(BaseModel):
     claim_id: str | None = None
     edited_text: str | None = None
     note: str | None = None
+    operator: str = Field(default="local-user", min_length=1, max_length=200)
+    objective: str | None = Field(default=None, max_length=500)
+    tool_id: str | None = None
+    arguments: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def action_fields(self) -> ApprovalRequest:
+        if self.action == "EDIT" and (not self.claim_id or not self.edited_text):
+            raise ValueError("EDIT requires claim_id and edited_text")
+        if self.action == "REJECT" and not self.claim_id:
+            raise ValueError("REJECT requires claim_id")
+        if self.action == "REQUEST_MORE_EVIDENCE" and (not self.tool_id or self.arguments is None):
+            raise ValueError("REQUEST_MORE_EVIDENCE requires tool_id and arguments")
+        return self
 
 
 class ToolInvokeRequest(BaseModel):

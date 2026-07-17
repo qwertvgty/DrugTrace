@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     max_parallel_per_source: int = Field(default=2, ge=1, le=5)
     max_tool_calls_per_run: int = Field(default=20, ge=1, le=100)
     max_planner_repairs: int = Field(default=1, ge=0, le=1)
+    max_reviewer_repairs: int = Field(default=1, ge=0, le=1)
     max_supplemental_searches: int = Field(default=1, ge=0, le=1)
     embedding_backend: Literal["auto", "sentence_transformers", "hashing"] = "auto"
     embedding_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"

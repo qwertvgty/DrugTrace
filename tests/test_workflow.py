@@ -14,6 +14,7 @@ from drugtrace.hermes import HermesInvocation
 from drugtrace.models import LlmCall, RunStatus, Task, TaskStatus
 from drugtrace.planner import HermesPlanner
 from drugtrace.repository import WorkflowRepository
+from drugtrace.reviewer import AdditionalSearchRequest, ReviewerOutput, ReviewGeneration
 from drugtrace.schemas import RunCreate
 from drugtrace.tool_gateway import EmptyToolGateway
 from drugtrace.worker import Worker
@@ -94,6 +95,63 @@ class StubAgentRunner:
         )
 
 
+class StubReviewer:
+    async def review(
+        self,
+        *,
+        report: dict[str, Any],
+        evidence: list[dict[str, Any]],
+        allow_additional_search: bool,
+    ) -> ReviewGeneration:
+        return ReviewGeneration(
+            output=ReviewerOutput(
+                decision="PASS",
+                claim_reviews=[],
+                conflicts=[],
+                additional_search_requests=[],
+                summary="All persisted claims are supported.",
+            ),
+            invocations=[],
+            repair_count=0,
+        )
+
+
+class SupplementalReviewer:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def review(
+        self,
+        *,
+        report: dict[str, Any],
+        evidence: list[dict[str, Any]],
+        allow_additional_search: bool,
+    ) -> ReviewGeneration:
+        self.calls += 1
+        requests = (
+            [
+                AdditionalSearchRequest(
+                    objective="Find evidence about KRAS resistance",
+                    tool_id="search_pubmed",
+                    arguments={"query": "KRAS resistance", "limit": 3},
+                )
+            ]
+            if self.calls == 1
+            else []
+        )
+        return ReviewGeneration(
+            output=ReviewerOutput(
+                decision="REVIEW" if requests else "PASS",
+                claim_reviews=[],
+                conflicts=[],
+                additional_search_requests=requests,
+                summary="Supplemental review pass.",
+            ),
+            invocations=[],
+            repair_count=0,
+        )
+
+
 class TrackingGateway:
     def __init__(self, failing_tools: set[str] | None = None) -> None:
         self.tool_ids: list[str] = []
@@ -136,7 +194,7 @@ async def test_api_to_worker_to_empty_report(api: ApiHarness) -> None:
     settings = Settings(database_url="sqlite+aiosqlite://", worker_id="test-worker")
     gateway = TrackingGateway()
     planner = HermesPlanner(StubAgentRunner(), "drugtrace-planner")
-    worker = Worker(api.database, settings, gateway, planner)
+    worker = Worker(api.database, settings, gateway, planner, reviewer=StubReviewer())
     for _ in range(8):
         assert await worker.run_once()
     status = await api.client.get(f"/v1/runs/{run_id}")
@@ -167,18 +225,47 @@ async def test_single_source_failure_does_not_abort_independent_tasks(api: ApiHa
     settings = Settings(database_url="sqlite+aiosqlite://", worker_id="fault-worker")
     gateway = TrackingGateway({"search_europe_pmc"})
     planner = HermesPlanner(StubAgentRunner(), "drugtrace-planner")
-    worker = Worker(api.database, settings, gateway, planner)
+    worker = Worker(api.database, settings, gateway, planner, reviewer=StubReviewer())
+
+    for _ in range(8):
+        assert await worker.run_once()
+
+    status = await api.client.get(f"/v1/runs/{run_id}")
+    assert status.json()["status"] == "WAITING_APPROVAL"
+    async with api.database.sessions() as session:
+        tasks = await WorkflowRepository(session).list_research_tasks(run_id)
+    failed = [task for task in tasks if task.status == TaskStatus.FAILED]
+    assert [task.tool_id for task in failed] == ["search_europe_pmc"]
+    assert sum(task.status == TaskStatus.COMPLETED for task in tasks) == 5
+
+
+async def test_reviewer_can_trigger_exactly_one_supplemental_search(api: ApiHarness) -> None:
+    created = await api.client.post("/v1/runs", json={"query": "KRAS"})
+    run_id = created.json()["run_id"]
+    settings = Settings(database_url="sqlite+aiosqlite://", worker_id="review-worker")
+    gateway = TrackingGateway()
+    reviewer = SupplementalReviewer()
+    planner = HermesPlanner(StubAgentRunner(), "drugtrace-planner")
+    worker = Worker(api.database, settings, gateway, planner, reviewer=reviewer)
 
     for _ in range(8):
         assert await worker.run_once()
 
     status = await api.client.get(f"/v1/runs/{run_id}")
     assert status.json()["status"] == "COMPLETED"
+    assert reviewer.calls == 2
+    assert gateway.tool_ids.count("search_pubmed") == 2
+
     async with api.database.sessions() as session:
-        tasks = await WorkflowRepository(session).list_research_tasks(run_id)
-    failed = [task for task in tasks if task.status == TaskStatus.FAILED]
-    assert [task.tool_id for task in failed] == ["search_europe_pmc"]
-    assert sum(task.status == TaskStatus.COMPLETED for task in tasks) == 5
+        repository = WorkflowRepository(session)
+        run = await repository.get_run(run_id)
+        tasks = await repository.list_research_tasks(run_id)
+    assert run is not None
+    assert run.supplemental_searches_used == 1
+    assert run.tool_calls_used == 8
+    supplemental = [task for task in tasks if task.is_supplemental]
+    assert len(supplemental) == 1
+    assert supplemental[0].status == TaskStatus.COMPLETED
 
 
 async def test_expired_lease_is_reclaimed_and_resumes(database: Database) -> None:

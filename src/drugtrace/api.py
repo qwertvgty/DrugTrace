@@ -8,7 +8,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from drugtrace.config import Settings, get_settings
 from drugtrace.db import Database
-from drugtrace.models import Approval, EvidenceItem, RunStatus
+from drugtrace.models import Approval, EvidenceItem, Review, RunStatus
+from drugtrace.rag import RagPipeline
+from drugtrace.reporting import ReportComposer
 from drugtrace.repository import WorkflowRepository
 from drugtrace.schemas import (
     ApprovalRequest,
@@ -23,6 +25,7 @@ from drugtrace.schemas import (
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or get_settings()
     database = Database(app_settings.database_url)
+    report_composer = ReportComposer(database, RagPipeline(database, app_settings))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -35,7 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.database = database
 
     async def session_dependency() -> AsyncIterator[AsyncSession]:
-        async for session in database.session():
+        async with database.sessions() as session:
             yield session
 
     @app.get("/health")
@@ -100,12 +103,55 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: ApprovalRequest,
         session: Annotated[AsyncSession, Depends(session_dependency)],
     ) -> dict[str, str]:
-        run = await WorkflowRepository(session).get_run(run_id)
-        if run is None:
-            raise HTTPException(status_code=404, detail="run not found")
-        session.add(Approval(run_id=run_id, payload=request.model_dump()))
-        await session.commit()
-        return {"run_id": run_id, "status": "recorded"}
+        try:
+            run = await WorkflowRepository(session).apply_approval(
+                run_id, request.model_dump(mode="json")
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if request.action != "REQUEST_MORE_EVIDENCE":
+            await report_composer.refresh(run_id)
+        return {"run_id": run_id, "status": str(run.status)}
+
+    @app.get("/v1/runs/{run_id}/reviews")
+    async def get_reviews(
+        run_id: str, session: Annotated[AsyncSession, Depends(session_dependency)]
+    ) -> dict[str, object]:
+        items = list(
+            (
+                await session.scalars(
+                    select(Review).where(Review.run_id == run_id).order_by(Review.created_at)
+                )
+            ).all()
+        )
+        return {
+            "run_id": run_id,
+            "items": [
+                {"review_id": item.id, "created_at": item.created_at, **item.payload}
+                for item in items
+            ],
+        }
+
+    @app.get("/v1/runs/{run_id}/approvals")
+    async def get_approvals(
+        run_id: str, session: Annotated[AsyncSession, Depends(session_dependency)]
+    ) -> dict[str, object]:
+        items = list(
+            (
+                await session.scalars(
+                    select(Approval).where(Approval.run_id == run_id).order_by(Approval.created_at)
+                )
+            ).all()
+        )
+        return {
+            "run_id": run_id,
+            "items": [
+                {"approval_id": item.id, "created_at": item.created_at, **item.payload}
+                for item in items
+            ],
+        }
 
     @app.post("/v1/runs/{run_id}/cancel", response_model=RunRead)
     async def cancel(

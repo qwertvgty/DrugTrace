@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from drugtrace.db import Database
 from drugtrace.models import (
+    Approval,
     Claim,
     ClaimEvidence,
     EvidenceItem,
@@ -174,13 +175,24 @@ class ReportComposer:
                     )
                 ).all()
             )
+            approvals = list(
+                (
+                    await session.scalars(
+                        select(Approval)
+                        .where(Approval.run_id == run_id)
+                        .order_by(Approval.created_at)
+                    )
+                ).all()
+            )
 
         retrieved = await self.rag.retrieve(run_id, run.query) if evidence else []
         now = datetime.now(UTC)
         claims = self._claims(evidence, now)
-        report_json = self._report_json(run, evidence, claims, retrieved, source_gaps, now)
-        markdown = self._markdown(run, evidence, claims, source_gaps, now)
-        rendered_html = self._html(run, evidence, claims, source_gaps, now)
+        report_json = self._report_json(
+            run, evidence, claims, retrieved, source_gaps, approvals, now
+        )
+        markdown = self._markdown(run, evidence, claims, source_gaps, approvals, now)
+        rendered_html = self._html(run, evidence, claims, source_gaps, approvals, now)
 
         async with self.database.sessions() as session:
             # A retry after a concurrent composer completed should return its artifact.
@@ -219,6 +231,90 @@ class ReportComposer:
             await session.refresh(report)
             return report
 
+    async def refresh(self, run_id: str) -> Report:
+        async with self.database.sessions() as session:
+            run = await session.get(Run, run_id)
+            report = (
+                await session.execute(select(Report).where(Report.run_id == run_id))
+            ).scalar_one_or_none()
+            if run is None or report is None:
+                raise LookupError("run or report not found")
+            evidence = list(
+                (
+                    await session.scalars(
+                        select(EvidenceItem)
+                        .where(EvidenceItem.run_id == run_id)
+                        .order_by(EvidenceItem.retrieved_at, EvidenceItem.id)
+                    )
+                ).all()
+            )
+            stored_claims = list(
+                (
+                    await session.scalars(
+                        select(Claim).where(
+                            Claim.run_id == run_id,
+                            Claim.status != "REJECTED",
+                        )
+                    )
+                ).all()
+            )
+            link_rows = list(
+                (
+                    await session.execute(
+                        select(ClaimEvidence.claim_id, ClaimEvidence.evidence_id)
+                        .join(Claim, Claim.id == ClaimEvidence.claim_id)
+                        .where(Claim.run_id == run_id)
+                    )
+                ).all()
+            )
+            source_gaps = list(
+                (
+                    await session.scalars(
+                        select(Task).where(
+                            Task.run_id == run_id,
+                            Task.task_type == "tool",
+                            Task.status == TaskStatus.FAILED,
+                        )
+                    )
+                ).all()
+            )
+            approvals = list(
+                (
+                    await session.scalars(
+                        select(Approval)
+                        .where(Approval.run_id == run_id)
+                        .order_by(Approval.created_at)
+                    )
+                ).all()
+            )
+            links: dict[str, list[str]] = defaultdict(list)
+            for claim_id, evidence_id in link_rows:
+                links[claim_id].append(evidence_id)
+            claims = [
+                ScoredClaim(
+                    claim_id=claim.id,
+                    text=claim.text,
+                    category=claim.category,
+                    evidence_ids=links[claim.id],
+                    confidence_score=claim.confidence_score,
+                    confidence_level=claim.confidence_level,
+                    status=claim.status,
+                    as_of=claim.as_of,
+                    conflict_ids=claim.conflict_ids,
+                )
+                for claim in stored_claims
+            ]
+            retrieved = await self.rag.retrieve(run_id, run.query) if evidence else []
+            now = datetime.now(UTC)
+            report.report_json = self._report_json(
+                run, evidence, claims, retrieved, source_gaps, approvals, now
+            )
+            report.markdown = self._markdown(run, evidence, claims, source_gaps, approvals, now)
+            report.html = self._html(run, evidence, claims, source_gaps, approvals, now)
+            await session.commit()
+            await session.refresh(report)
+            return report
+
     @staticmethod
     def _claims(evidence: list[EvidenceItem], now: datetime) -> list[ScoredClaim]:
         sources_by_category: dict[str, set[str]] = defaultdict(set)
@@ -253,6 +349,7 @@ class ReportComposer:
         claims: list[ScoredClaim],
         retrieved: list[RetrievedChunk],
         source_gaps: list[Task],
+        approvals: list[Approval],
         now: datetime,
     ) -> dict[str, Any]:
         return {
@@ -302,6 +399,14 @@ class ReportComposer:
                 {"task_id": task.planner_task_id, "tool_id": task.tool_id, "error": task.error}
                 for task in source_gaps
             ],
+            "approvals": [
+                {
+                    "approval_id": approval.id,
+                    "created_at": approval.created_at.isoformat(),
+                    **approval.payload,
+                }
+                for approval in approvals
+            ],
             "methodology": {
                 "embedding_model": "sentence-transformers/all-MiniLM-L6-v2 or hashing fallback",
                 "vector_candidates": 20,
@@ -319,6 +424,7 @@ class ReportComposer:
         evidence: list[EvidenceItem],
         claims: list[ScoredClaim],
         source_gaps: list[Task],
+        approvals: list[Approval],
         now: datetime,
     ) -> str:
         evidence_by_id = {item.id: item for item in evidence}
@@ -362,6 +468,18 @@ class ReportComposer:
             )
         if not conflicts and not source_gaps:
             lines.append("No deterministic conflicts or source gaps detected.")
+        lines.extend(["", "## Human approvals", ""])
+        if approvals:
+            lines.extend(
+                "- "
+                f"{approval.payload.get('action', 'UNKNOWN')} by "
+                f"{approval.payload.get('operator', 'unknown')} at "
+                f"{approval.created_at.isoformat()} "
+                f"(run version {approval.payload.get('run_version', 'unknown')})."
+                for approval in approvals
+            )
+        else:
+            lines.append("No human approval recorded.")
         lines.extend(
             [
                 "",
@@ -381,6 +499,7 @@ class ReportComposer:
         evidence: list[EvidenceItem],
         claims: list[ScoredClaim],
         source_gaps: list[Task],
+        approvals: list[Approval],
         now: datetime,
     ) -> str:
         evidence_by_id = {item.id: item for item in evidence}
@@ -414,6 +533,16 @@ class ReportComposer:
             f"{html.escape(task.error or 'error')}</li>"
             for task in source_gaps
         )
+        approval_items = "".join(
+            "<li>"
+            f"{html.escape(str(approval.payload.get('action', 'UNKNOWN')))} by "
+            f"{html.escape(str(approval.payload.get('operator', 'unknown')))} at "
+            f"{html.escape(approval.created_at.isoformat())} "
+            "(run version "
+            f"{html.escape(str(approval.payload.get('run_version', 'unknown')))})"
+            "</li>"
+            for approval in approvals
+        )
         return (
             '<!doctype html><html><head><meta charset="utf-8">'
             f"<title>DrugTrace report: {html.escape(run.query)}</title></head><body>"
@@ -423,5 +552,7 @@ class ReportComposer:
             + "".join(sections)
             + "<section><h2>Source gaps</h2>"
             + (f"<ul>{gaps}</ul>" if gaps else "<p>None detected.</p>")
+            + "</section><section><h2>Human approvals</h2>"
+            + (f"<ul>{approval_items}</ul>" if approval_items else "<p>None recorded.</p>")
             + "</section></body></html>"
         )
